@@ -1,0 +1,20 @@
+# Object files
+*.o
+*.obj
+
+# Executable files
+*.exe
+a.out
+memory_simulator
+
+# Debug files
+*.gch
+*.d
+
+# IDE
+.vscode/
+.idea/
+
+# Temporary files
+*.tmp
+*.log

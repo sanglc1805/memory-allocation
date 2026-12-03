@@ -1,0 +1,9 @@
+# Operation type, process ID, size for allocation
+ALLOC P1 120
+ALLOC P2 250
+ALLOC P3 180
+FREE P2
+ALLOC P4 200
+ALLOC P5 100
+FREE P1
+ALLOC P6 300
