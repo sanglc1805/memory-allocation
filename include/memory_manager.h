@@ -26,9 +26,22 @@ typedef struct {
     size_t next_search_address;
     bool next_search_initialized;
     Statistics statistics;
+    /* true : variable partitions (default). Blocks are split and free blocks
+              are merged.
+       false: fixed partitions. Blocks never change size: a process takes a
+              whole block and the unused part is internal fragmentation. */
+    bool allow_split;
 } MemoryManager;
 
 MemoryResult memory_manager_init(MemoryManager *manager, size_t total_memory);
+/*
+ * Fixed-partition mode: memory is made of block_count blocks whose sizes are
+ * given in block_sizes. total_memory becomes the sum of the sizes. On error the
+ * manager is left unchanged.
+ */
+MemoryResult memory_manager_init_from_blocks(MemoryManager *manager,
+                                             const size_t *block_sizes,
+                                             size_t block_count);
 void memory_manager_destroy(MemoryManager *manager);
 MemoryResult memory_manager_clone(const MemoryManager *source,
                                   MemoryManager *clone);
