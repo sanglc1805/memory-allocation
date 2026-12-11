@@ -167,47 +167,71 @@ static void append_process(MemoryManager *manager, Process *process)
     *tail = process;
 }
 
+/*
+ * Allocate requested_size bytes from a FREE block chosen by an algorithm.
+ *
+ * The caller (the First/Next/Best/Worst Fit wrapper) counts the request in
+ * allocation_requests. This function counts the outcome exactly once:
+ * successful_allocations on success, failed_allocations on any error.
+ *
+ * Order of work: 1) validate, 2) create every new object, 3) modify the list.
+ * Step 3 cannot fail, so an error never leaves the memory half-modified.
+ */
 MemoryResult memory_manager_allocate_from_block(MemoryManager *manager,
                                                 MemoryBlock *block,
                                                 const char *process_id,
                                                 size_t requested_size)
 {
-    Process *process;
+    Process *process = NULL;
     MemoryBlock *remainder = NULL;
     size_t remainder_size;
+    MemoryResult result;
 
-    if (manager == NULL || block == NULL || !valid_process_id(process_id)) {
+    if (manager == NULL) {
         return MEMORY_INVALID_ARGUMENT;
     }
+
+    /* Step 1: validate before touching any state. */
+    if (block == NULL || !valid_process_id(process_id)) {
+        result = MEMORY_INVALID_ARGUMENT;
+        goto fail;
+    }
     if (requested_size == 0U) {
-        return MEMORY_INVALID_SIZE;
+        result = MEMORY_INVALID_SIZE;
+        goto fail;
     }
     if (block->status != BLOCK_FREE || block->size < requested_size) {
-        return MEMORY_NO_SUITABLE_BLOCK;
+        result = MEMORY_NO_SUITABLE_BLOCK;
+        goto fail;
     }
     if (memory_manager_find_process(manager, process_id) != NULL) {
-        return MEMORY_DUPLICATE_PROCESS;
+        result = MEMORY_DUPLICATE_PROCESS;
+        goto fail;
     }
 
+    /* Step 2: create every new object first. */
     process = process_create(process_id, requested_size, requested_size,
                              block->start_address);
     if (process == NULL) {
-        return MEMORY_ALLOCATION_FAILED;
+        result = MEMORY_ALLOCATION_FAILED;
+        goto fail;
     }
-
     remainder_size = block->size - requested_size;
     if (remainder_size > 0U) {
         remainder = memory_block_create(block->start_address + requested_size,
                                         remainder_size, BLOCK_FREE, NULL);
         if (remainder == NULL) {
-            free(process);
-            return MEMORY_ALLOCATION_FAILED;
+            result = MEMORY_ALLOCATION_FAILED;
+            goto fail;
         }
+    }
+
+    /* Step 3: commit. Nothing below can fail. */
+    if (remainder != NULL) {
         remainder->next = block->next;
         block->next = remainder;
         manager->statistics.split_operations++;
     }
-
     block->size = requested_size;
     block->status = BLOCK_USED;
     strncpy(block->process_id, process_id, PROCESS_ID_MAX);
@@ -223,6 +247,11 @@ MemoryResult memory_manager_allocate_from_block(MemoryManager *manager,
     }
     manager->next_search_initialized = true;
     return MEMORY_OK;
+
+fail:
+    free(process); /* NULL-safe; remainder is never created before this point */
+    manager->statistics.failed_allocations++;
+    return result;
 }
 
 size_t memory_manager_coalesce_free_blocks(MemoryManager *manager)
