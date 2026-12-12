@@ -4,9 +4,28 @@
 #include <stdlib.h>
 #include <string.h>
 
+/*
+ * A valid id is not NULL, not empty and fits in the id field of a block.
+ * An id longer than PROCESS_ID_MAX would be silently cut when stored, so it
+ * could never be found again (the process could not be freed) and two
+ * different long ids could collide. Such ids are rejected instead.
+ */
 static bool valid_process_id(const char *process_id)
 {
-    return process_id != NULL && process_id[0] != '\0';
+    return process_id != NULL && process_id[0] != '\0' &&
+           strlen(process_id) <= PROCESS_ID_MAX;
+}
+
+/* True only if block is really one of the blocks of this manager. */
+static bool block_in_list(const MemoryManager *manager, const MemoryBlock *block)
+{
+    const MemoryBlock *current;
+    for (current = manager->head; current != NULL; current = current->next) {
+        if (current == block) {
+            return true;
+        }
+    }
+    return false;
 }
 
 MemoryResult memory_manager_init(MemoryManager *manager, size_t total_memory)
@@ -192,7 +211,8 @@ MemoryResult memory_manager_allocate_from_block(MemoryManager *manager,
     }
 
     /* Step 1: validate before touching any state. */
-    if (block == NULL || !valid_process_id(process_id)) {
+    if (block == NULL || !valid_process_id(process_id) ||
+        !block_in_list(manager, block)) {
         result = MEMORY_INVALID_ARGUMENT;
         goto fail;
     }
@@ -313,39 +333,48 @@ MemoryResult memory_manager_deallocate(MemoryManager *manager,
     return MEMORY_OK;
 }
 
-/* Split a block at an internal address without changing its status. */
-static MemoryResult split_block_at(MemoryManager *manager, size_t address)
+/* True if address lies strictly inside a block (not on a block boundary). */
+static bool address_splits_block(const MemoryManager *manager, size_t address)
 {
-    MemoryBlock *current;
-
-    if (address == 0U || address >= manager->total_memory) {
-        return MEMORY_OK;
-    }
+    const MemoryBlock *current;
     for (current = manager->head; current != NULL; current = current->next) {
         size_t block_end = current->start_address + current->size;
-        if (address == current->start_address || address == block_end) {
-            return MEMORY_OK;
-        }
         if (address > current->start_address && address < block_end) {
-            MemoryBlock *right = memory_block_create(
-                address, block_end - address, current->status,
-                current->status == BLOCK_USED ? current->process_id : NULL);
-            if (right == NULL) {
-                return MEMORY_ALLOCATION_FAILED;
-            }
-            right->next = current->next;
-            current->next = right;
-            current->size = address - current->start_address;
-            return MEMORY_OK;
+            return true;
         }
     }
-    return MEMORY_INCONSISTENT_STATE;
+    return false;
+}
+
+/*
+ * Cut the FREE block that contains address into two blocks. The right part is
+ * the spare block, created in advance by the caller, so this step cannot fail.
+ */
+static void split_free_block_with_spare(MemoryManager *manager, size_t address,
+                                        MemoryBlock *spare)
+{
+    MemoryBlock *current;
+    for (current = manager->head; current != NULL; current = current->next) {
+        size_t block_end = current->start_address + current->size;
+        if (address > current->start_address && address < block_end) {
+            spare->start_address = address;
+            spare->size = block_end - address;
+            spare->status = BLOCK_FREE;
+            spare->process_id[0] = '\0';
+            spare->next = current->next;
+            current->next = spare;
+            current->size = address - current->start_address;
+            return;
+        }
+    }
 }
 
 MemoryResult memory_manager_reserve_range(MemoryManager *manager,
                                           size_t start_address, size_t size)
 {
     MemoryBlock *current;
+    MemoryBlock *spare_start = NULL;
+    MemoryBlock *spare_end = NULL;
     size_t end_address;
     size_t cursor;
 
@@ -376,9 +405,28 @@ MemoryResult memory_manager_reserve_range(MemoryManager *manager,
         }
     }
 
-    if (split_block_at(manager, start_address) != MEMORY_OK ||
-        split_block_at(manager, end_address) != MEMORY_OK) {
-        return MEMORY_ALLOCATION_FAILED;
+    /* Create the (at most two) new blocks BEFORE changing the list, so a
+     * failure here leaves the memory exactly as it was. */
+    if (address_splits_block(manager, start_address)) {
+        spare_start = memory_block_create(start_address, 1U, BLOCK_FREE, NULL);
+        if (spare_start == NULL) {
+            return MEMORY_ALLOCATION_FAILED;
+        }
+    }
+    if (address_splits_block(manager, end_address)) {
+        spare_end = memory_block_create(end_address, 1U, BLOCK_FREE, NULL);
+        if (spare_end == NULL) {
+            free(spare_start); /* NULL-safe */
+            return MEMORY_ALLOCATION_FAILED;
+        }
+    }
+
+    /* Commit: nothing below can fail. */
+    if (spare_start != NULL) {
+        split_free_block_with_spare(manager, start_address, spare_start);
+    }
+    if (spare_end != NULL) {
+        split_free_block_with_spare(manager, end_address, spare_end);
     }
     for (current = manager->head; current != NULL; current = current->next) {
         if (current->start_address >= start_address &&
@@ -390,11 +438,26 @@ MemoryResult memory_manager_reserve_range(MemoryManager *manager,
     return MEMORY_OK;
 }
 
+/*
+ * Check that the whole memory is consistent. Returns false if any rule is broken:
+ *  - blocks start at 0, touch each other, have size > 0 and add up to total_memory
+ *  - no two FREE blocks are neighbours (they must have been coalesced)
+ *  - only USED blocks have a process id
+ *  - every USED block has exactly one Process record with the same id, start
+ *    address and size, and there are no other Process records
+ *  - the next-fit position is inside the memory
+ *  - total_allocated_bytes equals the bytes of the USED blocks
+ */
 bool memory_manager_validate(const MemoryManager *manager)
 {
     const MemoryBlock *current;
+    const MemoryBlock *block;
     const Process *process;
+    const Process *other;
     size_t total = 0U;
+    size_t used_total = 0U;
+    size_t used_blocks = 0U;
+    size_t process_count = 0U;
 
     if (manager == NULL || manager->total_memory == 0U || manager->head == NULL ||
         manager->head->start_address != 0U) {
@@ -411,6 +474,15 @@ bool memory_manager_validate(const MemoryManager *manager)
             current->next->status == BLOCK_FREE) {
             return false;
         }
+        if (current->status == BLOCK_USED) {
+            if (current->process_id[0] == '\0') {
+                return false;
+            }
+            used_total += current->size;
+            used_blocks++;
+        } else if (current->process_id[0] != '\0') {
+            return false;
+        }
         total += current->size;
     }
     if (total != manager->total_memory) {
@@ -418,11 +490,28 @@ bool memory_manager_validate(const MemoryManager *manager)
     }
     for (process = manager->process_head; process != NULL;
          process = process->next) {
-        if (memory_manager_find_process_block(manager, process->process_id) == NULL) {
+        process_count++;
+        block = memory_manager_find_process_block(manager, process->process_id);
+        if (block == NULL || block->start_address != process->start_address ||
+            block->size != process->allocated_size ||
+            process->requested_size == 0U ||
+            process->requested_size > process->allocated_size) {
             return false;
         }
+        for (other = manager->process_head; other != process; other = other->next) {
+            if (strcmp(other->process_id, process->process_id) == 0) {
+                return false; /* duplicate process id */
+            }
+        }
     }
-    return true;
+    if (process_count != used_blocks) {
+        return false;
+    }
+    if (manager->next_search_initialized &&
+        manager->next_search_address > manager->total_memory) {
+        return false;
+    }
+    return manager->statistics.total_allocated_bytes == used_total;
 }
 
 size_t memory_manager_used_bytes(const MemoryManager *manager)
