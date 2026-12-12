@@ -47,6 +47,58 @@ MemoryResult memory_manager_init(MemoryManager *manager, size_t total_memory)
     manager->next_search_address = 0U;
     manager->next_search_initialized = false;
     statistics_reset(&manager->statistics);
+    manager->allow_split = true;
+    return MEMORY_OK;
+}
+
+MemoryResult memory_manager_init_from_blocks(MemoryManager *manager,
+                                             const size_t *block_sizes,
+                                             size_t block_count)
+{
+    MemoryBlock *head = NULL;
+    MemoryBlock *tail = NULL;
+    size_t total = 0U;
+    size_t i;
+
+    if (manager == NULL || block_sizes == NULL) {
+        return MEMORY_INVALID_ARGUMENT;
+    }
+    if (block_count == 0U) {
+        return MEMORY_INVALID_SIZE;
+    }
+    /* Check every size first, so nothing is created for invalid input. */
+    for (i = 0U; i < block_count; i++) {
+        if (block_sizes[i] == 0U || total > SIZE_MAX - block_sizes[i]) {
+            return MEMORY_INVALID_SIZE;
+        }
+        total += block_sizes[i];
+    }
+
+    /* Build the whole list first. The manager changes only if all succeed. */
+    total = 0U;
+    for (i = 0U; i < block_count; i++) {
+        MemoryBlock *block = memory_block_create(total, block_sizes[i],
+                                                 BLOCK_FREE, NULL);
+        if (block == NULL) {
+            memory_block_destroy_list(head);
+            return MEMORY_ALLOCATION_FAILED;
+        }
+        if (head == NULL) {
+            head = block;
+        } else {
+            tail->next = block;
+        }
+        tail = block;
+        total += block_sizes[i];
+    }
+
+    manager->total_memory = total;
+    manager->head = head;
+    manager->process_head = NULL;
+    manager->next_search_address = 0U;
+    manager->next_search_initialized = false;
+    statistics_reset(&manager->statistics);
+    manager->allow_split = false;
     return MEMORY_OK;
 }
 
@@ -109,6 +161,7 @@ MemoryResult memory_manager_clone(const MemoryManager *source,
     clone->total_memory = source->total_memory;
     clone->next_search_address = source->next_search_address;
     clone->next_search_initialized = source->next_search_initialized;
+    clone->allow_split = source->allow_split;
     clone->statistics = source->statistics;
 
     for (source_block = source->head; source_block != NULL;
@@ -204,6 +257,7 @@ MemoryResult memory_manager_allocate_from_block(MemoryManager *manager,
     Process *process = NULL;
     MemoryBlock *remainder = NULL;
     size_t remainder_size;
+    size_t allocated_size;
     MemoryResult result;
 
     if (manager == NULL) {
@@ -229,14 +283,21 @@ MemoryResult memory_manager_allocate_from_block(MemoryManager *manager,
         goto fail;
     }
 
+    /*
+     * Variable partitions: the block is cut to the requested size and the rest
+     * becomes a new free block. Fixed partitions: the process takes the whole
+     * block and the unused part is internal fragmentation.
+     */
+    allocated_size = manager->allow_split ? requested_size : block->size;
+
     /* Step 2: create every new object first. */
-    process = process_create(process_id, requested_size, requested_size,
+    process = process_create(process_id, requested_size, allocated_size,
                              block->start_address);
     if (process == NULL) {
         result = MEMORY_ALLOCATION_FAILED;
         goto fail;
     }
-    remainder_size = block->size - requested_size;
+    remainder_size = manager->allow_split ? block->size - requested_size : 0U;
     if (remainder_size > 0U) {
         remainder = memory_block_create(block->start_address + requested_size,
                                         remainder_size, BLOCK_FREE, NULL);
@@ -252,19 +313,18 @@ MemoryResult memory_manager_allocate_from_block(MemoryManager *manager,
         block->next = remainder;
         manager->statistics.split_operations++;
     }
-    block->size = requested_size;
+    block->size = allocated_size;
     block->status = BLOCK_USED;
     strncpy(block->process_id, process_id, PROCESS_ID_MAX);
     block->process_id[PROCESS_ID_MAX] = '\0';
     append_process(manager, process);
 
     manager->statistics.successful_allocations++;
-    manager->statistics.total_allocated_bytes += requested_size;
-    if (manager->next_search_address > SIZE_MAX - requested_size) {
-        manager->next_search_address = 0U;
-    } else {
-        manager->next_search_address = block->start_address + requested_size;
-    }
+    manager->statistics.total_allocated_bytes += allocated_size;
+    manager->statistics.internal_fragmentation_bytes +=
+        allocated_size - requested_size;
+    /* Next Fit continues right after the block that was just used. */
+    manager->next_search_address = block->start_address + block->size;
     manager->next_search_initialized = true;
     return MEMORY_OK;
 
@@ -278,7 +338,8 @@ size_t memory_manager_coalesce_free_blocks(MemoryManager *manager)
 {
     MemoryBlock *current;
     size_t merged = 0U;
-    if (manager == NULL) {
+    /* Fixed partitions never change size, so free blocks are never merged. */
+    if (manager == NULL || !manager->allow_split) {
         return 0U;
     }
     current = manager->head;
@@ -322,6 +383,8 @@ MemoryResult memory_manager_deallocate(MemoryManager *manager,
         if (strcmp((*process_link)->process_id, process_id) == 0) {
             Process *removed = *process_link;
             *process_link = removed->next;
+            manager->statistics.internal_fragmentation_bytes -=
+                removed->allocated_size - removed->requested_size;
             free(removed);
             break;
         }
@@ -384,6 +447,13 @@ MemoryResult memory_manager_reserve_range(MemoryManager *manager,
     }
     end_address = start_address + size;
 
+    /* Fixed partitions are never cut: the range must cover whole blocks. */
+    if (!manager->allow_split &&
+        (address_splits_block(manager, start_address) ||
+         address_splits_block(manager, end_address))) {
+        return MEMORY_INVALID_ARGUMENT;
+    }
+
     /* Validate the complete range before modifying the linked list. */
     cursor = start_address;
     while (cursor < end_address) {
@@ -441,12 +511,14 @@ MemoryResult memory_manager_reserve_range(MemoryManager *manager,
 /*
  * Check that the whole memory is consistent. Returns false if any rule is broken:
  *  - blocks start at 0, touch each other, have size > 0 and add up to total_memory
- *  - no two FREE blocks are neighbours (they must have been coalesced)
+ *  - variable partitions only: no two FREE blocks are neighbours (they must
+ *    have been coalesced); in this mode a process uses exactly the requested size
  *  - only USED blocks have a process id
  *  - every USED block has exactly one Process record with the same id, start
  *    address and size, and there are no other Process records
  *  - the next-fit position is inside the memory
  *  - total_allocated_bytes equals the bytes of the USED blocks
+ *  - internal_fragmentation_bytes equals the sum of (allocated - requested)
  */
 bool memory_manager_validate(const MemoryManager *manager)
 {
@@ -458,6 +530,7 @@ bool memory_manager_validate(const MemoryManager *manager)
     size_t used_total = 0U;
     size_t used_blocks = 0U;
     size_t process_count = 0U;
+    size_t internal_total = 0U;
 
     if (manager == NULL || manager->total_memory == 0U || manager->head == NULL ||
         manager->head->start_address != 0U) {
@@ -470,8 +543,8 @@ bool memory_manager_validate(const MemoryManager *manager)
             total > SIZE_MAX - current->size) {
             return false;
         }
-        if (current->next != NULL && current->status == BLOCK_FREE &&
-            current->next->status == BLOCK_FREE) {
+        if (manager->allow_split && current->next != NULL &&
+            current->status == BLOCK_FREE && current->next->status == BLOCK_FREE) {
             return false;
         }
         if (current->status == BLOCK_USED) {
@@ -495,9 +568,12 @@ bool memory_manager_validate(const MemoryManager *manager)
         if (block == NULL || block->start_address != process->start_address ||
             block->size != process->allocated_size ||
             process->requested_size == 0U ||
-            process->requested_size > process->allocated_size) {
+            process->requested_size > process->allocated_size ||
+            (manager->allow_split &&
+             process->requested_size != process->allocated_size)) {
             return false;
         }
+        internal_total += process->allocated_size - process->requested_size;
         for (other = manager->process_head; other != process; other = other->next) {
             if (strcmp(other->process_id, process->process_id) == 0) {
                 return false; /* duplicate process id */
@@ -511,7 +587,8 @@ bool memory_manager_validate(const MemoryManager *manager)
         manager->next_search_address > manager->total_memory) {
         return false;
     }
-    return manager->statistics.total_allocated_bytes == used_total;
+    return manager->statistics.total_allocated_bytes == used_total &&
+           manager->statistics.internal_fragmentation_bytes == internal_total;
 }
 
 size_t memory_manager_used_bytes(const MemoryManager *manager)

@@ -13,6 +13,9 @@ typedef struct {
     size_t coalescing_operations;
     size_t inspected_blocks;
     size_t total_allocated_bytes;
+    /* Bytes wasted inside allocated blocks (block size - requested size).
+       Always 0 in variable-partition mode; used by fixed-partition mode. */
+    size_t internal_fragmentation_bytes;
 } Statistics;
 
 void statistics_reset(Statistics *statistics);
