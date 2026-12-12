@@ -4,6 +4,24 @@
 #include <stddef.h>
 #include "memory_manager.h"
 
+/*
+ * A selector looks at the memory and returns the FREE block that one
+ * algorithm wants to use, or NULL when no block is big enough. It only
+ * chooses; it never changes the memory.
+ */
+typedef MemoryBlock *(*BlockSelector)(MemoryManager *manager,
+                                      size_t requested_size);
+
+/*
+ * Common allocation path shared by all algorithms:
+ * count the request, validate it, ask the selector for a block, then
+ * allocate from that block. Statistics are counted exactly once.
+ */
+MemoryResult memory_manager_allocate_with(MemoryManager *manager,
+                                          BlockSelector selector,
+                                          const char *process_id,
+                                          size_t requested_size);
+
 MemoryBlock *allocate_first_fit(MemoryManager *manager, size_t requested_size);
 MemoryBlock *allocate_next_fit(MemoryManager *manager, size_t requested_size);
 MemoryBlock *allocate_best_fit(MemoryManager *manager, size_t requested_size);
