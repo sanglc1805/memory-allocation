@@ -33,9 +33,8 @@ $(COMPREHENSIVE_TEST_TARGET): tests/test_comprehensive.c $(filter-out src/main.c
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $^ -o $@
 
-test: $(TEST_TARGET) $(COMPREHENSIVE_TEST_TARGET)
-	./$(TEST_TARGET)
-	./$(COMPREHENSIVE_TEST_TARGET)
+test:
+	sh tests/run_all_tests.sh
 
 clean:
 	rm -rf build $(TARGET)

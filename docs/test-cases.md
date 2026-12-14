@@ -14,6 +14,10 @@
 | TC-10 | Menu input `x` | Program reports invalid menu choice and continues |
 | TC-11 | Allocate 101 in memory 100 | Program reports no suitable contiguous block |
 | TC-12 | Free process `MISSING` | Program reports process not found |
+| TC-13 | First Fit A=100, B=100; free A; Next Fit C=50 | First Fit did not move the Next Fit cursor, so C starts at 0 |
+| TC-14 | Next Fit A=100, B=100; free A; First Fit C=50; Next Fit D=40 | C starts at 0, but the saved Next Fit cursor still points to 200, so D starts at 200 |
+| TC-15 | Apply an operation whose type is neither `OP_ALLOCATE` nor `OP_FREE` | Simulator returns `MEMORY_INVALID_ARGUMENT` and leaves memory unchanged |
+| TC-16 | Display the memory map and active process table | Each block shows its start address; each process row shows its allocated start address |
 
 The API cases are implemented in `tests/test_comprehensive.c`; CLI cases were
 also executed through the built binary.

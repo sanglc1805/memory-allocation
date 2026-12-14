@@ -15,13 +15,6 @@ typedef struct {
     size_t size;
 } Operation;
 
-typedef enum {
-    ALGORITHM_FIRST_FIT = 1,
-    ALGORITHM_NEXT_FIT,
-    ALGORITHM_BEST_FIT,
-    ALGORITHM_WORST_FIT
-} AlgorithmType;
-
 MemoryResult simulator_apply_operation(MemoryManager *manager,
                                        AlgorithmType algorithm,
                                        const Operation *operation);

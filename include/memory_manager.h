@@ -42,6 +42,7 @@ MemoryResult memory_manager_init(MemoryManager *manager, size_t total_memory);
 MemoryResult memory_manager_init_from_blocks(MemoryManager *manager,
                                              const size_t *block_sizes,
                                              size_t block_count);
+MemoryResult memory_manager_reset(MemoryManager *manager);
 void memory_manager_destroy(MemoryManager *manager);
 MemoryResult memory_manager_clone(const MemoryManager *source,
                                   MemoryManager *clone);

@@ -1,8 +1,10 @@
 #include "allocation_algorithms.h"
 #include "memory_manager.h"
+#include "simulator.h"
 
 #include <assert.h>
 #include <stdio.h>
+#include <string.h>
 
 static MemoryBlock *block_for(const MemoryManager *manager, const char *id)
 {
@@ -70,6 +72,53 @@ static void test_next_fit_after_split_and_coalesce(void)
     assert(memory_manager_allocate_next_fit(&manager, "D", 1000U) == MEMORY_OK);
     assert(block_for(&manager, "D")->start_address == 0U);
     assert(block_for(&manager, "D")->size == 1000U);
+    memory_manager_destroy(&manager);
+}
+
+static void test_next_fit_cursor_is_isolated(void)
+{
+    MemoryManager manager = {0};
+
+    /* First Fit must not initialize or move the Next Fit cursor. */
+    assert(memory_manager_init(&manager, 1000U) == MEMORY_OK);
+    assert(memory_manager_allocate_first_fit(&manager, "A", 100U) == MEMORY_OK);
+    assert(memory_manager_allocate_first_fit(&manager, "B", 100U) == MEMORY_OK);
+    assert(!manager.next_search_initialized);
+    assert(memory_manager_deallocate(&manager, "A") == MEMORY_OK);
+    assert(memory_manager_allocate_next_fit(&manager, "C", 50U) == MEMORY_OK);
+    assert(block_for(&manager, "C")->start_address == 0U);
+    assert(memory_manager_validate(&manager));
+    memory_manager_destroy(&manager);
+
+    /* A later First Fit allocation must not overwrite the saved cursor. */
+    manager = (MemoryManager){0};
+    assert(memory_manager_init(&manager, 1000U) == MEMORY_OK);
+    assert(memory_manager_allocate_next_fit(&manager, "A", 100U) == MEMORY_OK);
+    assert(memory_manager_allocate_next_fit(&manager, "B", 100U) == MEMORY_OK);
+    assert(memory_manager_deallocate(&manager, "A") == MEMORY_OK);
+    assert(memory_manager_allocate_first_fit(&manager, "C", 50U) == MEMORY_OK);
+    assert(block_for(&manager, "C")->start_address == 0U);
+    assert(memory_manager_allocate_next_fit(&manager, "D", 40U) == MEMORY_OK);
+    assert(block_for(&manager, "D")->start_address == 200U);
+    assert(memory_manager_validate(&manager));
+    memory_manager_destroy(&manager);
+}
+
+static void test_simulator_rejects_unknown_operation(void)
+{
+    MemoryManager manager = {0};
+    Operation operation;
+
+    assert(memory_manager_init(&manager, 100U) == MEMORY_OK);
+    (void)memset(&operation, 0, sizeof(operation));
+    operation.type = (OperationType)99;
+    (void)strcpy(operation.process_id, "A");
+    operation.size = 10U;
+    assert(simulator_apply_operation(&manager, ALGORITHM_FIRST_FIT,
+                                     &operation) == MEMORY_INVALID_ARGUMENT);
+    assert(manager.head != NULL && manager.head->status == BLOCK_FREE);
+    assert(manager.head->size == 100U && manager.process_head == NULL);
+    assert(memory_manager_validate(&manager));
     memory_manager_destroy(&manager);
 }
 
@@ -143,15 +192,37 @@ static void test_reserved_blocks(void)
     memory_manager_destroy(&manager);
 }
 
+static void test_reset_memory(void)
+{
+    MemoryManager manager = {0};
+    assert(memory_manager_init(&manager, 800U) == MEMORY_OK);
+    assert(memory_manager_allocate_first_fit(&manager, "A", 100U) == MEMORY_OK);
+    assert(memory_manager_reserve_range(&manager, 300U, 100U) == MEMORY_OK);
+    assert(memory_manager_reset(&manager) == MEMORY_OK);
+    assert(manager.head != NULL && manager.head->start_address == 0U);
+    assert(manager.head->size == 800U);
+    assert(manager.head->status == BLOCK_FREE && manager.head->next == NULL);
+    assert(manager.process_head == NULL);
+    assert(memory_manager_used_bytes(&manager) == 0U);
+    assert(memory_manager_free_bytes(&manager) == 800U);
+    assert(memory_manager_reserved_bytes(&manager) == 0U);
+    assert(manager.statistics.allocation_requests == 0U);
+    assert(memory_manager_validate(&manager));
+    memory_manager_destroy(&manager);
+}
+
 int main(void)
 {
     test_first_fit();
     test_best_and_worst_fit();
     test_next_fit_after_split_and_coalesce();
+    test_next_fit_cursor_is_isolated();
+    test_simulator_rejects_unknown_operation();
     test_exact_size_and_fragmentation();
     test_clone_is_independent();
     test_invalid_requests();
     test_reserved_blocks();
+    test_reset_memory();
     puts("Comprehensive tests passed.");
     return 0;
 }

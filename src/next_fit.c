@@ -43,6 +43,19 @@ MemoryResult memory_manager_allocate_next_fit(MemoryManager *manager,
                                               const char *process_id,
                                               size_t requested_size)
 {
-    return memory_manager_allocate_with(manager, allocate_next_fit,
-                                        process_id, requested_size);
+    MemoryResult result = memory_manager_allocate_with(manager, allocate_next_fit,
+                                                       process_id, requested_size);
+    if (result == MEMORY_OK) {
+        /*
+         * Only Next Fit owns the cursor. Other algorithms must not move it, so
+         * the address is updated here and not in the shared allocation path.
+         */
+        MemoryBlock *block = memory_manager_find_process_block(manager,
+                                                               process_id);
+        if (block != NULL) {
+            manager->next_search_address = block->start_address + block->size;
+            manager->next_search_initialized = true;
+        }
+    }
+    return result;
 }

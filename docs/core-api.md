@@ -13,7 +13,7 @@ File: `include/memory_manager.h`, `include/allocation_algorithms.h`, `include/st
 | Phan manh trong | luon 0 | `statistics.internal_fragmentation_bytes` |
 | `reserve_range` | Tach khoi neu can | Chi nhan vung trung dung ranh gioi khoi, sai -> `MEMORY_INVALID_ARGUMENT` |
 
-`memory_manager_clone` giu nguyen che do. Nen `batch_run_all` clone roi chay 4 thuat toan chay duoc ca 2 che do.
+`memory_manager_clone` giu nguyen che do. Batch co 2 ham: `batch_run_all` (dong) va `batch_run_all_from_blocks` (co dinh).
 
 ## 2. Ma ket qua `MemoryResult`
 
@@ -60,5 +60,5 @@ Kiem tra tinh toan ven: `bool memory_manager_validate(const MemoryManager *)` (d
 ## 5. Viec can lam o phan cua Nguoi 1 / Nguoi 3
 
 - Nguoi 3 (`display.c`): in them `manager->statistics.internal_fragmentation_bytes` va ten che do (`manager->allow_split ? "Dong" : "Co dinh"`). Menu cho nhap danh sach khoi roi goi `memory_manager_init_from_blocks`.
-- Nguoi 1 (`batch.c`): khong can doi gi, `clone` da giu che do.
+- Nguoi 1 (`batch.c`): da co `batch_run_all` (che do dong) va `batch_run_all_from_blocks` (che do co dinh). `clone` da giu che do.
 - Makefile: `gmake test` moi chay 2 test cu. Co the them `sh tests/run_all_tests.sh` vao muc `test`.

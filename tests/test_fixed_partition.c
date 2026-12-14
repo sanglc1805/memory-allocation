@@ -328,6 +328,58 @@ static void test_random_workload_fixed_mode(void)
     }
 }
 
+/*
+ * reset phai giu dung so do khoi o che do co dinh, va chi tao 1 khoi o che do
+ * dong. Moi thao tac khac (cap phat, giai phong, danh rieng) bi xoa.
+ */
+static void test_reset_keeps_fixed_layout(void)
+{
+    MemoryManager m;
+    const MemoryBlock *b;
+    size_t i;
+    size_t expected_start = 0U;
+
+    init_classic(&m);
+    assert(memory_manager_allocate_first_fit(&m, "P1", 212U) == MEMORY_OK);
+    assert(memory_manager_allocate_first_fit(&m, "P2", 50U) == MEMORY_OK);
+    assert(memory_manager_reserve_range(&m, B3, BLOCKS[2]) == MEMORY_OK);
+    assert(memory_manager_reset(&m) == MEMORY_OK);
+    assert(!m.allow_split);
+    assert(m.total_memory == 1700U);
+    assert(block_count(&m) == 5U);
+    assert(m.process_head == NULL);
+    assert(m.statistics.successful_allocations == 0U);
+    assert(m.statistics.successful_deallocations == 0U);
+    assert(m.statistics.internal_fragmentation_bytes == 0U);
+    assert(!m.next_search_initialized);
+    for (b = m.head, i = 0U; b != NULL; b = b->next, i++) {
+        assert(b->size == BLOCKS[i]);
+        assert(b->status == BLOCK_FREE);
+        assert(b->start_address == expected_start);
+        expected_start += BLOCKS[i];
+    }
+    assert(i == 5U);
+    assert(memory_manager_validate(&m));
+    /* Sau reset van cap phat duoc nhu bai kinh dien. */
+    assert(memory_manager_allocate_first_fit(&m, "P1", 212U) == MEMORY_OK);
+    assert(start_of(&m, "P1") == B2);
+    assert(memory_manager_validate(&m));
+    memory_manager_destroy(&m);
+
+    /* Che do dong: reset quay ve 1 khoi TRONG bang tong bo nho. */
+    assert(memory_manager_init(&m, 1000U) == MEMORY_OK);
+    assert(memory_manager_allocate_first_fit(&m, "A", 100U) == MEMORY_OK);
+    assert(memory_manager_reset(&m) == MEMORY_OK);
+    assert(m.allow_split);
+    assert(block_count(&m) == 1U);
+    assert(m.head->start_address == 0U);
+    assert(m.head->size == 1000U);
+    assert(m.head->status == BLOCK_FREE);
+    assert(m.process_head == NULL);
+    assert(memory_manager_validate(&m));
+    memory_manager_destroy(&m);
+}
+
 int main(void)
 {
     test_classic_example_four_algorithms();
@@ -337,6 +389,7 @@ int main(void)
     test_reserve_whole_blocks_only();
     test_clone_keeps_mode_and_statistics();
     test_validate_in_both_modes();
+    test_reset_keeps_fixed_layout();
     test_random_workload_fixed_mode();
     puts("Fixed-partition tests passed.");
     return 0;

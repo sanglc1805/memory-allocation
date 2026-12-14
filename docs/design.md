@@ -8,7 +8,10 @@ updates.
 
 `MemoryManager` stores the block list, active process list, statistics, and a
 Next Fit search address. Next Fit stores an address rather than a raw node
-pointer, so coalescing cannot leave a dangling search cursor.
+pointer, so coalescing cannot leave a dangling search cursor. Only successful
+Next Fit allocations advance this cursor; the other algorithms leave it
+untouched, so switching algorithms does not silently change Next Fit's starting
+point.
 
 Comparison creates a deep clone of the initial manager for each algorithm and
 replays the same operation sequence on every clone.

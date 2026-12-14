@@ -32,7 +32,10 @@ MemoryResult memory_manager_init(MemoryManager *manager, size_t total_memory)
 {
     MemoryBlock *initial_block;
 
-    if (manager == NULL || total_memory == 0U) {
+    if (manager == NULL) {
+        return MEMORY_INVALID_ARGUMENT;
+    }
+    if (total_memory == 0U) {
         return MEMORY_INVALID_SIZE;
     }
 
@@ -99,6 +102,54 @@ MemoryResult memory_manager_init_from_blocks(MemoryManager *manager,
     manager->next_search_initialized = false;
     statistics_reset(&manager->statistics);
     manager->allow_split = false;
+    return MEMORY_OK;
+}
+
+MemoryResult memory_manager_reset(MemoryManager *manager)
+{
+    MemoryBlock *new_head = NULL;
+    MemoryBlock *tail = NULL;
+    size_t start = 0U;
+
+    if (manager == NULL || manager->total_memory == 0U || manager->head == NULL) {
+        return MEMORY_INVALID_ARGUMENT;
+    }
+    /*
+     * Build the replacement first so malloc failure does not damage the old
+     * state. Fixed partitions never change size, so the original block layout
+     * is rebuilt from the current list. Variable partitions become one block.
+     */
+    if (manager->allow_split) {
+        new_head = memory_block_create(0U, manager->total_memory,
+                                       BLOCK_FREE, NULL);
+        if (new_head == NULL) {
+            return MEMORY_ALLOCATION_FAILED;
+        }
+    } else {
+        const MemoryBlock *current;
+        for (current = manager->head; current != NULL; current = current->next) {
+            MemoryBlock *block = memory_block_create(start, current->size,
+                                                     BLOCK_FREE, NULL);
+            if (block == NULL) {
+                memory_block_destroy_list(new_head);
+                return MEMORY_ALLOCATION_FAILED;
+            }
+            if (new_head == NULL) {
+                new_head = block;
+            } else {
+                tail->next = block;
+            }
+            tail = block;
+            start += current->size;
+        }
+    }
+    memory_block_destroy_list(manager->head);
+    process_destroy_list(manager->process_head);
+    manager->head = new_head;
+    manager->process_head = NULL;
+    manager->next_search_address = 0U;
+    manager->next_search_initialized = false;
+    statistics_reset(&manager->statistics);
     return MEMORY_OK;
 }
 
@@ -323,9 +374,6 @@ MemoryResult memory_manager_allocate_from_block(MemoryManager *manager,
     manager->statistics.total_allocated_bytes += allocated_size;
     manager->statistics.internal_fragmentation_bytes +=
         allocated_size - requested_size;
-    /* Next Fit continues right after the block that was just used. */
-    manager->next_search_address = block->start_address + block->size;
-    manager->next_search_initialized = true;
     return MEMORY_OK;
 
 fail:
@@ -441,7 +489,10 @@ MemoryResult memory_manager_reserve_range(MemoryManager *manager,
     size_t end_address;
     size_t cursor;
 
-    if (manager == NULL || size == 0U || start_address >= manager->total_memory ||
+    if (manager == NULL) {
+        return MEMORY_INVALID_ARGUMENT;
+    }
+    if (size == 0U || start_address >= manager->total_memory ||
         size > manager->total_memory - start_address) {
         return MEMORY_INVALID_SIZE;
     }
